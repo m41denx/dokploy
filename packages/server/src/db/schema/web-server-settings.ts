@@ -26,6 +26,57 @@ import {
 import { organization } from "./account";
 import { certificateType } from "./shared";
 import { user } from "./user";
+import { encryptedText } from "./utils";
+
+export type TraefikClusterMode = "replicated" | "global";
+export type TraefikPublishMode = "ingress" | "host";
+
+export interface TraefikClusterConfig {
+	enabled: boolean;
+	mode: TraefikClusterMode;
+	replicas: number;
+	publishMode: TraefikPublishMode;
+	placementConstraints: string[];
+	acmeEmail: string | null;
+	acmeStaging: boolean;
+	acmeDnsProviderId: string | null;
+}
+
+export const DEFAULT_TRAEFIK_CLUSTER_CONFIG: TraefikClusterConfig = {
+	enabled: false,
+	mode: "replicated",
+	replicas: 1,
+	publishMode: "ingress",
+	placementConstraints: [],
+	acmeEmail: null,
+	acmeStaging: false,
+	acmeDnsProviderId: null,
+};
+
+export const traefikClusterConfigSchema = z.object({
+	enabled: z.boolean(),
+	mode: z.enum(["replicated", "global"]).default("replicated"),
+	replicas: z.number().int().min(1).max(20).default(1),
+	publishMode: z.enum(["ingress", "host"]).default("ingress"),
+	placementConstraints: z
+		.array(z.string().trim().min(1).max(256))
+		.max(20)
+		.default([]),
+	acmeEmail: z
+		.union([z.string().trim().email(), z.literal("")])
+		.transform((v) => (v === "" ? null : v))
+		.nullable()
+		.optional()
+		.default(null),
+	acmeStaging: z.boolean().default(false),
+	acmeDnsProviderId: z
+		.string()
+		.trim()
+		.min(1)
+		.nullable()
+		.optional()
+		.default(null),
+});
 
 export const webServerSettings = pgTable("webServerSettings", {
 	id: text("id")
@@ -192,6 +243,12 @@ export const webServerSettings = pgTable("webServerSettings", {
 	cleanupCacheOnCompose: boolean("cleanupCacheOnCompose")
 		.notNull()
 		.default(false),
+	// Managed Traefik Swarm Service + Stateless HTTP Provider + Centralized ACME
+	traefikClusterConfig: jsonb("traefikClusterConfig")
+		.$type<TraefikClusterConfig>()
+		.default(DEFAULT_TRAEFIK_CLUSTER_CONFIG),
+	traefikHttpProviderToken: encryptedText("traefikHttpProviderToken"),
+	traefikAcmeAccountKey: encryptedText("traefikAcmeAccountKey"),
 	createdAt: timestamp("created_at").defaultNow(),
 	updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -258,6 +315,8 @@ export const apiUpdateWebServerSettings = createSchema
 		instanceOwnerId: true,
 		pendingOwnerId: true,
 		pendingOwnerExpiresAt: true,
+		traefikHttpProviderToken: true,
+		traefikAcmeAccountKey: true,
 	});
 
 export const apiUpdateWebServerBuildsConcurrency = z.object({
@@ -368,3 +427,9 @@ export const domainRestrictionConfigSchema = z.object({
 export const apiUpdateDomainRestriction = z.object({
 	domainRestrictionConfig: domainRestrictionConfigSchema,
 });
+
+export const apiUpdateTraefikClusterConfig = traefikClusterConfigSchema
+	.omit({ enabled: true })
+	.extend({
+		enabled: z.boolean().optional(),
+	});

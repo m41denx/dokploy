@@ -21,11 +21,13 @@ import {
 	findProjectById,
 	generateTraefikMeDomain,
 	getAccessibleServerIds,
+	getApplicationAutoscaleLiveStatus,
 	getApplicationStats,
 	getContainerLogs,
 	getForwardAuthSettings,
 	getHighAvailabilityReplicas,
 	getHighAvailabilityStatus,
+	getNodeStatsAgentStatus,
 	getWebServerSettings,
 	IS_CLOUD,
 	// build-policy hook: narrows a thrown support error to a 400.
@@ -139,6 +141,7 @@ import {
 	apiSaveGitlabProvider,
 	apiSaveGitProvider,
 	apiUpdateApplication,
+	apiUpdateApplicationAutoscale,
 	applications,
 	deployHook,
 	environments,
@@ -1715,6 +1718,72 @@ export const applicationRouter = createTRPCRouter({
 			});
 			await rebalanceHighAvailability(input.applicationId);
 			const application = await findApplicationById(input.applicationId);
+			await audit(ctx, {
+				action: "update",
+				resourceType: "service",
+				resourceId: application.applicationId,
+				resourceName: application.appName,
+			});
+			return true;
+		}),
+
+	getAutoscaleStatus: protectedProcedure
+		.input(apiFindOneApplication)
+		.query(async ({ input, ctx }) => {
+			await checkServicePermissionAndAccess(ctx, input.applicationId, {
+				service: ["read"],
+			});
+			const application = await findApplicationById(input.applicationId);
+			const [live, agent] = await Promise.all([
+				Promise.resolve(getApplicationAutoscaleLiveStatus(input.applicationId)),
+				getNodeStatsAgentStatus(),
+			]);
+			return {
+				config: application.autoscaleConfig ?? {
+					enabled: false,
+					minReplicas: Math.max(1, application.replicas || 1),
+					maxReplicas: Math.max(3, (application.replicas || 1) + 2),
+					targetCpuPercent: 70,
+					targetMemoryPercent: 80,
+					scaleUpCooldownSeconds: 60,
+					scaleDownCooldownSeconds: 300,
+				},
+				replicas: application.replicas,
+				hasCpuLimit: Boolean(application.cpuLimit),
+				hasMemoryLimit: Boolean(application.memoryLimit),
+				isRemoteServer: Boolean(application.serverId),
+				live,
+				agent,
+			};
+		}),
+
+	updateAutoscaleConfig: protectedProcedure
+		.input(apiUpdateApplicationAutoscale)
+		.mutation(async ({ input, ctx }) => {
+			await checkServicePermissionAndAccess(ctx, input.applicationId, {
+				service: ["create"],
+			});
+			const application = await findApplicationById(input.applicationId);
+			if (application.serverId && input.autoscaleConfig.enabled) {
+				throw new TRPCError({
+					code: "BAD_REQUEST",
+					message:
+						"Swarm autoscaling is currently supported for applications running on the local Swarm cluster.",
+				});
+			}
+			const nextReplicas = input.autoscaleConfig.enabled
+				? Math.max(
+						input.autoscaleConfig.minReplicas,
+						Math.min(
+							input.autoscaleConfig.maxReplicas,
+							application.replicas || 1,
+						),
+					)
+				: application.replicas;
+			await updateApplication(input.applicationId, {
+				autoscaleConfig: input.autoscaleConfig,
+				replicas: nextReplicas,
+			});
 			await audit(ctx, {
 				action: "update",
 				resourceType: "service",

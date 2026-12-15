@@ -55,6 +55,7 @@ import {
 	isBelowDokployPinFloor,
 	isInstalledDokployImage,
 } from "../utils/dokploy-update-target";
+import { getWebServerSettings } from "./web-server-settings";
 export interface IUpdateData {
 	latestVersion: string | null;
 	updateAvailable: boolean;
@@ -1137,7 +1138,7 @@ const restartDockerResource = async (
 
 			// stop-first: the old process (which holds parked deploys in memory) is
 			// gone before the new one restores them from the journal.
-			command = `docker service update --force --update-order stop-first --image ghcr.io/devinosolutions/dokploy-community:${imageTag} ${resourceName}`;
+			command = `docker service update --force --update-order stop-first --image ghcr.io/m41denx/dokploy:${imageTag} ${resourceName}`;
 		} else {
 			command = `docker service update --force ${resourceName}`;
 		}
@@ -1427,11 +1428,26 @@ export const writeTraefikSetup = async (input: TraefikSetupOptions) => {
 				: input.additionalPorts;
 
 		if (resourceType === "service") {
+			let clusterConfig = input.clusterConfig;
+			let httpProviderToken = input.httpProviderToken;
+			if (!input.serverId && (!clusterConfig || !httpProviderToken)) {
+				const webSettings = await getWebServerSettings().catch(() => null);
+				if (
+					webSettings?.traefikClusterConfig?.enabled &&
+					webSettings.traefikHttpProviderToken
+				) {
+					clusterConfig = clusterConfig ?? webSettings.traefikClusterConfig;
+					httpProviderToken =
+						httpProviderToken ?? webSettings.traefikHttpProviderToken;
+				}
+			}
 			await initializeTraefikService({
 				env,
 				additionalPorts,
 				serverId: input.serverId,
 				image: input.image,
+				clusterConfig,
+				httpProviderToken,
 			});
 		} else {
 			await recreateStandaloneTraefik({

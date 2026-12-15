@@ -40,6 +40,9 @@ const baseSettings: WebServerSettings = {
 	pendingOwnerId: null,
 	pendingOwnerExpiresAt: null,
 	logCleanupCron: null,
+	traefikClusterConfig: null,
+	traefikHttpProviderToken: null,
+	traefikAcmeAccountKey: null,
 	metricsConfig: {
 		containers: {
 			refreshRate: 20,

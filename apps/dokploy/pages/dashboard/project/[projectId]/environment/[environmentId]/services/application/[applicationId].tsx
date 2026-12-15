@@ -13,6 +13,7 @@ import { useRouter } from "next/router";
 import { type ReactElement, useEffect, useState } from "react";
 import { toast } from "sonner";
 import superjson from "superjson";
+import { ShowAutoscaling } from "@/components/dashboard/application/advanced/cluster/show-autoscaling";
 import { ShowClusterSettings } from "@/components/dashboard/application/advanced/cluster/show-cluster-settings";
 import { ShowHighAvailability } from "@/components/dashboard/application/advanced/cluster/show-high-availability";
 import { AddCommand } from "@/components/dashboard/application/advanced/general/add-command";
@@ -460,6 +461,7 @@ const Service = (
 													type="application"
 												/>
 												<ShowHighAvailability applicationId={applicationId} />
+												<ShowAutoscaling applicationId={applicationId} />
 												<ShowClusterSettings
 													id={applicationId}
 													type="application"

@@ -84,6 +84,53 @@ import {
 } from "./utils";
 
 const buildToken = z.string().regex(BUILD_TOKEN_REGEX, BUILD_TOKEN_MESSAGE);
+
+export interface AutoscaleConfig {
+	enabled: boolean;
+	minReplicas: number;
+	maxReplicas: number;
+	targetCpuPercent: number | null;
+	targetMemoryPercent: number | null;
+	scaleUpCooldownSeconds: number;
+	scaleDownCooldownSeconds: number;
+}
+
+export const autoscaleConfigSchema = z
+	.object({
+		enabled: z.boolean(),
+		minReplicas: z.number().int().min(1).max(50).default(1),
+		maxReplicas: z.number().int().min(1).max(100).default(5),
+		targetCpuPercent: z.number().int().min(10).max(95).nullable().default(70),
+		targetMemoryPercent: z
+			.number()
+			.int()
+			.min(10)
+			.max(95)
+			.nullable()
+			.default(80),
+		scaleUpCooldownSeconds: z.number().int().min(15).max(3600).default(60),
+		scaleDownCooldownSeconds: z.number().int().min(30).max(7200).default(300),
+	})
+	.refine((v) => v.maxReplicas >= v.minReplicas, {
+		message: "maxReplicas must be greater than or equal to minReplicas",
+		path: ["maxReplicas"],
+	})
+	.refine(
+		(v) =>
+			!v.enabled ||
+			v.targetCpuPercent !== null ||
+			v.targetMemoryPercent !== null,
+		{
+			message:
+				"At least one of targetCpuPercent or targetMemoryPercent must be set when autoscaling is enabled",
+			path: ["targetCpuPercent"],
+		},
+	);
+
+export const apiUpdateApplicationAutoscale = z.object({
+	applicationId: z.string().min(1),
+	autoscaleConfig: autoscaleConfigSchema,
+});
 export const sourceType = pgEnum("sourceType", [
 	"docker",
 	"git",
@@ -241,6 +288,7 @@ export const applications = pgTable("application", {
 	ulimitsSwarm: json("ulimitsSwarm").$type<UlimitsSwarm>(),
 	//
 	replicas: integer("replicas").default(1).notNull(),
+	autoscaleConfig: json("autoscaleConfig").$type<AutoscaleConfig>(),
 	applicationStatus: applicationStatus("applicationStatus")
 		.notNull()
 		.default("idle"),
@@ -716,6 +764,7 @@ export const apiFindMonitoringStats = z.object({
 export const apiUpdateApplication = createSchema
 	.partial()
 	.extend({
+		autoscaleConfig: autoscaleConfigSchema.nullable().optional(),
 		applicationId: z.string().min(1),
 		// Same validator as the provider-save schemas and compose: the branch
 		// names reach git commands, so a plain update must not bypass it.

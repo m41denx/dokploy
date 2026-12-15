@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: ghcr.io/devinosolutions/dokploy-community
+  IMAGE_NAME: ghcr.io/m41denx/dokploy
 
 jobs:
   docker-amd:

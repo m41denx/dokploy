@@ -896,12 +896,23 @@ export const generateConfigContainer = (
 		modeSwarm,
 		labelsSwarm,
 		replicas,
+		autoscaleConfig,
 		mounts,
 		stopGracePeriodSwarm,
 		endpointSpecSwarm,
 		logDriverSwarm,
 		ulimitsSwarm,
 	} = application;
+
+	const effectiveReplicas = autoscaleConfig?.enabled
+		? Math.max(
+				autoscaleConfig.minReplicas,
+				Math.min(
+					autoscaleConfig.maxReplicas,
+					replicas ?? autoscaleConfig.minReplicas,
+				),
+			)
+		: replicas;
 
 	const haveMounts = mounts && mounts.length > 0;
 	const normalizedHealthCheck = normalizeSwarmHealthCheck(healthCheckSwarm);
@@ -934,7 +945,7 @@ export const generateConfigContainer = (
 					// use replicas value if no modeSwarm provided
 					Mode: {
 						Replicated: {
-							Replicas: replicas,
+							Replicas: effectiveReplicas,
 						},
 					},
 				}),

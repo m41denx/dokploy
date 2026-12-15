@@ -15,6 +15,7 @@ import {
 	cleanupImages,
 	cleanupSystem,
 	cleanupVolumes,
+	convertTraefikToSwarmService,
 	DEFAULT_UPDATE_DATA,
 	execAsyncRemote,
 	findApplicationById,
@@ -25,8 +26,10 @@ import {
 	getDokployImageTag,
 	getLastUpdateAttempt,
 	getLogCleanupStatus,
+	getNodeStatsAgentStatus,
 	getPostHogKey,
 	getReleaseNotes,
+	getTraefikClusterStatus,
 	getTraefikOverview,
 	getUpdateData,
 	getUpdateMigrationDelta,
@@ -35,7 +38,9 @@ import {
 	isPanelPortPublished,
 	isRequestFromPanelHost,
 	isResponseCompressionEnabled,
+	issueOrRenewManagedCertificate,
 	isTraefikDashboardPortEnabled,
+	listManagedCertificates,
 	PANEL_PORT_RECOVERY_COMMAND,
 	POSTHOG_HOST,
 	parseRawConfig,
@@ -52,12 +57,15 @@ import {
 	readMonitoringStats,
 	readPorts,
 	readPulledImageDigest,
+	reconcileManagedCertificates,
 	recordDokployRollbackPoint,
 	recreateDirectory,
 	reloadDockerResource,
+	removeNodeStatsAgent,
 	runBackgroundJob,
 	sendWebServerDockerCleanupNotifications,
 	setupGPUSupport,
+	setupNodeStatsAgent,
 	spawnAsync,
 	startLogCleanup,
 	stopLogCleanup,
@@ -68,6 +76,7 @@ import {
 	updateResponseCompression,
 	updateServerById,
 	updateServerTraefik,
+	updateTraefikClusterConfig,
 	updateWebServerSettings,
 	writeConfig,
 	writeMainConfig,
@@ -149,6 +158,7 @@ import {
 	apiTraefikConfig,
 	apiUpdateDockerCleanup,
 	apiUpdateDomainRestriction,
+	apiUpdateTraefikClusterConfig,
 	apiUpdateWebServerBuildsConcurrency,
 	projects,
 	server,
@@ -2291,4 +2301,109 @@ export const settingsRouter = createTRPCRouter({
 			});
 			return true;
 		}),
+
+	getTraefikClusterStatus: adminProcedure.query(async ({ ctx }) => {
+		if (IS_CLOUD) return null;
+		await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+		return getTraefikClusterStatus();
+	}),
+
+	convertTraefikToSwarmService: adminProcedure
+		.input(apiUpdateTraefikClusterConfig.optional())
+		.mutation(async ({ input, ctx }) => {
+			if (IS_CLOUD) {
+				throw new TRPCError({
+					code: "BAD_REQUEST",
+					message: "Not available in cloud mode",
+				});
+			}
+			await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+			const result = await convertTraefikToSwarmService(input);
+			await audit(ctx, {
+				action: "update",
+				resourceType: "settings",
+				resourceName: "traefik-cluster-convert",
+			});
+			return result;
+		}),
+
+	updateTraefikClusterConfig: adminProcedure
+		.input(apiUpdateTraefikClusterConfig)
+		.mutation(async ({ input, ctx }) => {
+			if (IS_CLOUD) {
+				throw new TRPCError({
+					code: "BAD_REQUEST",
+					message: "Not available in cloud mode",
+				});
+			}
+			await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+			const result = await updateTraefikClusterConfig(input);
+			await audit(ctx, {
+				action: "update",
+				resourceType: "settings",
+				resourceName: "traefik-cluster-config",
+			});
+			return result;
+		}),
+
+	listManagedCertificates: adminProcedure.query(async ({ ctx }) => {
+		if (IS_CLOUD) return [];
+		await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+		return listManagedCertificates();
+	}),
+
+	renewManagedCertificate: adminProcedure
+		.input(z.object({ domain: z.string().trim().min(1) }))
+		.mutation(async ({ input, ctx }) => {
+			if (IS_CLOUD) return null;
+			await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+			const saved = await issueOrRenewManagedCertificate(input.domain);
+			await audit(ctx, {
+				action: "update",
+				resourceType: "settings",
+				resourceName: `managed-certificate:${input.domain}`,
+			});
+			const { certPem: _cert, keyPem: _key, ...safe } = saved;
+			return safe;
+		}),
+
+	reconcileManagedCertificates: adminProcedure.mutation(async ({ ctx }) => {
+		if (IS_CLOUD) return { checked: 0, renewed: 0, failed: 0 };
+		await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+		return reconcileManagedCertificates();
+	}),
+
+	getNodeStatsAgentStatus: protectedProcedure.query(async () => {
+		if (IS_CLOUD) return null;
+		return getNodeStatsAgentStatus();
+	}),
+
+	setupNodeStatsAgent: adminProcedure.mutation(async ({ ctx }) => {
+		if (IS_CLOUD) {
+			throw new TRPCError({
+				code: "BAD_REQUEST",
+				message: "Not available in cloud mode",
+			});
+		}
+		await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+		const status = await setupNodeStatsAgent();
+		await audit(ctx, {
+			action: "update",
+			resourceType: "settings",
+			resourceName: "dokploy-node-stats",
+		});
+		return status;
+	}),
+
+	removeNodeStatsAgent: adminProcedure.mutation(async ({ ctx }) => {
+		if (IS_CLOUD) return true;
+		await assertLocalHostAccess(undefined, ctx.session?.activeOrganizationId);
+		await removeNodeStatsAgent();
+		await audit(ctx, {
+			action: "delete",
+			resourceType: "settings",
+			resourceName: "dokploy-node-stats",
+		});
+		return true;
+	}),
 });

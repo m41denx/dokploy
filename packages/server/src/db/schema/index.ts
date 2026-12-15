@@ -29,6 +29,7 @@ export * from "./github";
 export * from "./github-deployment";
 export * from "./gitlab";
 export * from "./libsql";
+export * from "./managed-certificate";
 export * from "./mariadb";
 export * from "./mcp-oauth";
 export * from "./mongo";

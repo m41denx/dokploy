@@ -15,6 +15,7 @@ import { eq } from "drizzle-orm";
 import type { z } from "zod";
 import { type apiCreateDomain, domains } from "../db/schema";
 import { getDomainTokenError } from "../db/validations/domain";
+import { reconcileManagedCertificates } from "./acme-manager";
 import { findApplicationById } from "./application";
 import { detectCDNProvider } from "./cdn";
 import { findProjectWildcardConfig } from "./project";
@@ -68,6 +69,14 @@ export const createDomain = async (input: z.infer<typeof apiCreateDomain>) => {
 
 		return domain;
 	});
+
+	if (
+		result.https &&
+		result.certificateType === "letsencrypt" &&
+		result.enabled
+	) {
+		void reconcileManagedCertificates().catch(() => {});
+	}
 
 	return result;
 };
@@ -283,7 +292,16 @@ export const updateDomainById = async (
 		.where(eq(domains.domainId, domainId))
 		.returning();
 
-	return domain[0];
+	const updated = domain[0];
+	if (
+		updated?.https &&
+		updated.certificateType === "letsencrypt" &&
+		updated.enabled
+	) {
+		void reconcileManagedCertificates().catch(() => {});
+	}
+
+	return updated;
 };
 
 export const removeDomainById = async (domainId: string) => {

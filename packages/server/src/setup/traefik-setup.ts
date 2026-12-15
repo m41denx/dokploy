@@ -18,6 +18,7 @@ import type {
 } from "dockerode";
 import { parse, stringify } from "yaml";
 import { paths } from "../constants";
+import type { TraefikClusterConfig } from "../db/schema/web-server-settings";
 import { sleep } from "../utils/process/execAsync";
 import { getRemoteDocker } from "../utils/servers/remote-docker";
 import type { FileConfig } from "../utils/traefik/file-types";
@@ -44,6 +45,8 @@ export interface TraefikOptions {
 		publishedPort: number;
 		protocol?: string;
 	}[];
+	clusterConfig?: TraefikClusterConfig;
+	httpProviderToken?: string;
 }
 
 export const splitImageReference = (image: string) => {
@@ -489,27 +492,138 @@ export const lastLogLine = (logs: Buffer) => {
 	return (lines.at(-1) ?? "").trim().slice(0, 300);
 };
 
-export const initializeTraefikService = async ({
+export interface BuildTraefikClusterArgsOptions {
+	httpProviderUrl: string;
+	httpProviderToken: string;
+	enableDashboard?: boolean;
+}
+
+export const buildTraefikClusterArgs = ({
+	httpProviderUrl,
+	httpProviderToken,
+	enableDashboard = false,
+}: BuildTraefikClusterArgsOptions): string[] => {
+	const args = [
+		"--global.sendanonymoususage=false",
+		`--entrypoints.web.address=:${TRAEFIK_PORT}`,
+		`--entrypoints.websecure.address=:${TRAEFIK_SSL_PORT}`,
+		"--entrypoints.websecure.http2.maxconcurrentstreams=0",
+		`--entrypoints.websecure.http3.advertisedport=${TRAEFIK_HTTP3_PORT}`,
+		`--providers.http.endpoint=${httpProviderUrl}`,
+		"--providers.http.pollinterval=3s",
+		`--providers.http.headers.Authorization=Bearer ${httpProviderToken}`,
+		"--ping=true",
+		"--api.insecure=false",
+	];
+	if (enableDashboard) {
+		args.push("--api.dashboard=true", "--entrypoints.traefik.address=:8080");
+	}
+	return args;
+};
+
+export interface BuildTraefikSwarmSpecOptions {
+	imageName: string;
+	env?: string[];
+	additionalPorts?: NonNullable<TraefikOptions["additionalPorts"]>;
+	serverId?: string;
+	clusterConfig?: TraefikClusterConfig;
+	httpProviderToken?: string;
+	dokployServiceUrl?: string;
+}
+
+export const buildTraefikSwarmServiceSpec = ({
+	imageName,
 	env,
 	additionalPorts = [],
 	serverId,
-	image,
-}: TraefikOptions) => {
-	const { MAIN_TRAEFIK_PATH, DYNAMIC_TRAEFIK_PATH } = paths(!!serverId);
+	clusterConfig,
+	httpProviderToken,
+	dokployServiceUrl = `http://dokploy:${process.env.PORT || "3000"}`,
+}: BuildTraefikSwarmSpecOptions): CreateServiceOptions => {
 	const appName = "dokploy-traefik";
-	const docker = await getRemoteDocker(serverId);
-	const service = docker.getService(appName);
-	const inspect = await service.inspect().catch(() => null);
-	// The service image keeps its @sha256 digest, so the version stays exact.
-	const imageName =
-		image ??
-		(inspect
-			? keepRunningTraefikImage(
-					inspect.Spec?.TaskTemplate?.ContainerSpec?.Image,
-				)
-			: TRAEFIK_IMAGE);
+	const isManagedCluster = Boolean(clusterConfig?.enabled && httpProviderToken);
+	const publishMode = isManagedCluster
+		? (clusterConfig?.publishMode ?? "ingress")
+		: "host";
+	const enableDashboard = additionalPorts.some((p) => p.targetPort === 8080);
 
-	const settings: CreateServiceOptions = {
+	const ports: NonNullable<CreateServiceOptions["EndpointSpec"]>["Ports"] = [
+		{
+			TargetPort: 443,
+			PublishedPort: TRAEFIK_SSL_PORT,
+			PublishMode: publishMode,
+			Protocol: "tcp",
+		},
+		{
+			TargetPort: 443,
+			PublishedPort: TRAEFIK_SSL_PORT,
+			PublishMode: publishMode,
+			Protocol: "udp",
+		},
+		{
+			TargetPort: 80,
+			PublishedPort: TRAEFIK_PORT,
+			PublishMode: publishMode,
+			Protocol: "tcp",
+		},
+		...additionalPorts.map((port) => ({
+			TargetPort: port.targetPort,
+			PublishedPort: port.publishedPort,
+			Protocol: (port.protocol ?? "tcp") as "tcp" | "udp" | "sctp",
+			PublishMode: publishMode,
+		})),
+	];
+
+	if (isManagedCluster && clusterConfig && httpProviderToken) {
+		const args = buildTraefikClusterArgs({
+			httpProviderUrl: `${dokployServiceUrl}/api/traefik/config`,
+			httpProviderToken,
+			enableDashboard,
+		});
+
+		return {
+			Name: appName,
+			TaskTemplate: {
+				ContainerSpec: {
+					Image: imageName,
+					Args: args,
+					Env: env,
+					Mounts: [],
+					HealthCheck: {
+						Test: ["CMD", "traefik", "healthcheck", "--ping"],
+						Interval: 10_000_000_000,
+						Timeout: 5_000_000_000,
+						Retries: 3,
+						StartPeriod: 5_000_000_000,
+					},
+				},
+				Networks: [{ Target: "dokploy-network" }],
+				Placement: {
+					Constraints: clusterConfig.placementConstraints,
+				},
+			},
+			Mode:
+				clusterConfig.mode === "global"
+					? { Global: {} }
+					: { Replicated: { Replicas: Math.max(1, clusterConfig.replicas) } },
+			UpdateConfig: {
+				Parallelism: 1,
+				Delay: 5_000_000_000,
+				Order: "start-first",
+				FailureAction: "rollback",
+			},
+			RollbackConfig: {
+				Parallelism: 1,
+				Order: "start-first",
+			},
+			EndpointSpec: {
+				Ports: ports,
+			},
+		};
+	}
+
+	const { MAIN_TRAEFIK_PATH, DYNAMIC_TRAEFIK_PATH } = paths(!!serverId);
+	return {
 		Name: appName,
 		TaskTemplate: {
 			ContainerSpec: {
@@ -544,42 +658,47 @@ export const initializeTraefikService = async ({
 			},
 		},
 		EndpointSpec: {
-			Ports: [
-				{
-					TargetPort: 443,
-					PublishedPort: TRAEFIK_SSL_PORT,
-					PublishMode: "host",
-					Protocol: "tcp",
-				},
-				{
-					TargetPort: 443,
-					PublishedPort: TRAEFIK_SSL_PORT,
-					PublishMode: "host",
-					Protocol: "udp",
-				},
-				{
-					TargetPort: 80,
-					PublishedPort: TRAEFIK_PORT,
-					PublishMode: "host",
-					Protocol: "tcp",
-				},
-
-				...additionalPorts.map((port) => ({
-					TargetPort: port.targetPort,
-					PublishedPort: port.publishedPort,
-					Protocol: port.protocol as "tcp" | "udp" | "sctp" | undefined,
-					PublishMode: "host" as const,
-				})),
-			],
+			Ports: ports,
 		},
 	};
+};
+
+export const initializeTraefikService = async ({
+	env,
+	additionalPorts = [],
+	serverId,
+	image,
+	clusterConfig,
+	httpProviderToken,
+}: TraefikOptions) => {
+	const appName = "dokploy-traefik";
+	const docker = await getRemoteDocker(serverId);
+	const service = docker.getService(appName);
+	const inspect = await service.inspect().catch(() => null);
+	// The service image keeps its @sha256 digest, so the version stays exact.
+	const imageName =
+		image ??
+		(inspect
+			? keepRunningTraefikImage(
+					inspect.Spec?.TaskTemplate?.ContainerSpec?.Image,
+				)
+			: TRAEFIK_IMAGE);
+
+	const settings = buildTraefikSwarmServiceSpec({
+		imageName,
+		env,
+		additionalPorts,
+		serverId,
+		clusterConfig,
+		httpProviderToken,
+	});
 	if (inspect) {
 		await service.update({
-			version: Number.parseInt(inspect.Version.Index),
+			version: Number.parseInt(inspect.Version.Index, 10),
 			...settings,
 			TaskTemplate: {
 				...settings.TaskTemplate,
-				ForceUpdate: inspect.Spec.TaskTemplate.ForceUpdate + 1,
+				ForceUpdate: (inspect.Spec.TaskTemplate.ForceUpdate ?? 0) + 1,
 			},
 		});
 		console.log("Traefik Updated ✅");

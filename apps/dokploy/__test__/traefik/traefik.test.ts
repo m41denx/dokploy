@@ -12,6 +12,7 @@ const baseApp: ApplicationNested = {
 	railpackVersion: "0.15.4",
 	rollbackActive: false,
 	applicationId: "",
+	autoscaleConfig: null,
 	previewLabels: [],
 	networkIds: [],
 	detachDokployNetwork: false,

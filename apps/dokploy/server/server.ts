@@ -1,8 +1,11 @@
 import http from "node:http";
 import {
+	buildLiveTraefikHttpProviderPayload,
 	createDefaultMiddlewares,
 	createDefaultServerTraefikConfig,
 	createDefaultTraefikConfig,
+	getAcmeHttpChallenge,
+	getWebServerSettings,
 	IS_CLOUD,
 	initCancelDeployments,
 	initCronJobs,
@@ -19,13 +22,16 @@ import {
 	logRootOrganization,
 	logUnitsWithRefusedWatchPaths,
 	queueTraefikRecreate,
+	reloadTraefikDynamicConfig,
 	repairCredentialAccountIds,
 	restoreInterruptedTraefik,
-	reloadTraefikDynamicConfig,
 	sendDokployRestartNotifications,
 	setBackgroundErrorReporter,
 	setupDirectories,
+	startAcmeReconciler,
+	startAutoscalerLoop,
 	startTraefikAfterFailedBoot,
+	verifyHttpProviderToken,
 } from "@dokploy/server";
 import { config } from "dotenv";
 import next from "next";
@@ -102,6 +108,68 @@ void app
 		try {
 			console.log("Running DokployVersion: ", packageInfo.version);
 			const server = http.createServer((req, res) => {
+				const rawUrl = req.url ?? "";
+				const pathname = rawUrl.split("?")[0] ?? "";
+
+				// ACME HTTP-01 challenge responder (routed from any Traefik replica via
+				// high-priority `dokploy-acme-http01` router on entrypoint `web`).
+				if (
+					req.method === "GET" &&
+					pathname.startsWith("/.well-known/acme-challenge/")
+				) {
+					const token = pathname.slice("/.well-known/acme-challenge/".length);
+					const keyAuth = token ? getAcmeHttpChallenge(token) : null;
+					if (keyAuth) {
+						res.statusCode = 200;
+						res.setHeader("Content-Type", "text/plain; charset=utf-8");
+						res.setHeader("Cache-Control", "no-store");
+						res.end(keyAuth);
+					} else {
+						res.statusCode = 404;
+						res.end("Not Found");
+					}
+					return;
+				}
+
+				// Stateless Traefik HTTP provider endpoint (polled by Traefik Swarm replicas).
+				if (req.method === "GET" && pathname === "/api/traefik/config") {
+					void (async () => {
+						try {
+							const settings = await getWebServerSettings();
+							if (
+								!verifyHttpProviderToken(
+									req.headers.authorization,
+									settings?.traefikHttpProviderToken,
+								)
+							) {
+								res.statusCode = 401;
+								res.end("Unauthorized");
+								return;
+							}
+							const { json, etag } =
+								await buildLiveTraefikHttpProviderPayload();
+							if (req.headers["if-none-match"] === etag) {
+								res.statusCode = 304;
+								res.end();
+								return;
+							}
+							res.statusCode = 200;
+							res.setHeader("Content-Type", "application/json; charset=utf-8");
+							res.setHeader("ETag", etag);
+							res.setHeader("Cache-Control", "no-store");
+							res.end(json);
+						} catch (error) {
+							console.error(
+								"[traefik-http-provider] Failed to serve config:",
+								error,
+							);
+							res.statusCode = 500;
+							res.end("Internal Server Error");
+						}
+					})();
+					return;
+				}
+
 				auditHttpRequest(req, res);
 				handle(req, res);
 			});
@@ -234,6 +302,10 @@ void app
 				// registerShutdownHandler): no tick may enqueue a deploy into a queue
 				// that is draining.
 				process.prependListener("SIGTERM", stopGithubDeploymentsPoller);
+				const stopAcmeReconciler = startAcmeReconciler();
+				process.prependListener("SIGTERM", stopAcmeReconciler);
+				const stopAutoscalerLoop = startAutoscalerLoop();
+				process.prependListener("SIGTERM", stopAutoscalerLoop);
 			}
 		} catch (e) {
 			console.error("Main Server Error", e);

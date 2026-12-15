@@ -13,6 +13,7 @@ import { BuildPolicyExclusions } from "@/components/dashboard/settings/build-pol
 import { DomainRestriction } from "@/components/dashboard/settings/domain-restriction";
 import { WebDomain } from "@/components/dashboard/settings/web-domain";
 import { WebServer } from "@/components/dashboard/settings/web-server";
+import { ManageTraefikCluster } from "@/components/dashboard/settings/web-server/manage-traefik-cluster";
 import { WildcardDomain } from "@/components/dashboard/settings/wildcard-domain";
 import { DashboardLayout } from "@/components/layouts/dashboard-layout";
 import { Card } from "@/components/ui/card";
@@ -32,6 +33,7 @@ const Page = () => {
 				<BuildPolicyExclusions />
 				<BuildPolicyAudit />
 				<WebServer />
+				<ManageTraefikCluster />
 				<div className="w-full flex flex-col gap-4">
 					<Card className="h-full bg-sidebar  p-1.5 sm:p-2.5 rounded-xl  mx-auto w-full">
 						<ShowBackups
